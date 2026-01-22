@@ -1,0 +1,22 @@
+{
+  "appId": "com.storemanagementsystem.app",
+  "productName": "Store Management System",
+  "directories": {
+    "buildResources": "build"
+  },
+  "files": [
+    "build/**/*",
+    "src/main/**/*",
+    "src/preload.js",
+    "node_modules/**/*",
+    "package.json"
+  ],
+  "win": {
+    "target": "nsis",
+    "icon": "build/icon.ico"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true
+  }
+}
