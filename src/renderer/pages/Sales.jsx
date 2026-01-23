@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import Button from '../components/Button';
 import Input from '../components/Input';
 import Modal from '../components/Modal';
-import Table from '../components/Table';
 import SearchInput from '../components/SearchInput';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { electronAPI } from '../utils/electronAPI';
@@ -26,6 +25,17 @@ function Sales() {
   const [selectedSubcategory, setSelectedSubcategory] = useState('');
   const [selectedProduct, setSelectedProduct] = useState('');
   const searchInputRef = useRef(null);
+  const [expandedSaleId, setExpandedSaleId] = useState(null);
+  const [expandedSaleItems, setExpandedSaleItems] = useState([]);
+  const [loadingItems, setLoadingItems] = useState(false);
+
+  // Sorting and Filtering state
+  const [sortBy, setSortBy] = useState('date'); // 'date', 'amount', 'items'
+  const [sortOrder, setSortOrder] = useState('desc'); // 'asc' or 'desc'
+  const [filterDateFrom, setFilterDateFrom] = useState('');
+  const [filterDateTo, setFilterDateTo] = useState('');
+  const [filterPreset, setFilterPreset] = useState('all'); // 'all', 'today', 'week', 'month', 'custom'
+  const [salesWithItemCount, setSalesWithItemCount] = useState([]);
 
   useEffect(() => {
     loadSales();
@@ -88,8 +98,21 @@ function Sales() {
   const loadSales = async () => {
     setLoading(true);
     try {
-      const data = await electronAPI.getSales({ limit: 50 });
+      const data = await electronAPI.getSales({ limit: 200 });
       setSales(data);
+
+      // Load item counts for each sale
+      const salesWithCounts = await Promise.all(
+        data.map(async (sale) => {
+          try {
+            const fullSale = await electronAPI.getSale(sale.id);
+            return { ...sale, item_count: fullSale.items?.length || 0 };
+          } catch {
+            return { ...sale, item_count: 0 };
+          }
+        })
+      );
+      setSalesWithItemCount(salesWithCounts);
     } catch (error) {
       console.error('Error loading sales:', error);
       alert('Failed to load sales');
@@ -178,7 +201,7 @@ function Sales() {
 
   const handleAddToCart = (product) => {
     const existingItem = cart.find(item => item.product_id === product.id);
-    
+
     if (existingItem) {
       setCart(cart.map(item =>
         item.product_id === product.id
@@ -195,7 +218,7 @@ function Sales() {
         subtotal: product.selling_price,
       }]);
     }
-    
+
     // Reset selection
     setSearchQuery('');
     setSearchResults([]);
@@ -344,25 +367,108 @@ function Sales() {
     }
   };
 
-  const salesColumns = [
-    { header: 'Date', accessor: 'sale_date' },
-    { header: 'Total', accessor: 'total_amount', render: (row) => `$${parseFloat(row.total_amount).toFixed(2)}` },
-    { header: 'Created', accessor: 'created_at', render: (row) => new Date(row.created_at).toLocaleString() },
-    {
-      header: 'Actions',
-      accessor: 'actions',
-      render: (row) => (
-        <div className="flex space-x-2">
-          <Button variant="secondary" size="sm" onClick={() => handleEditSale(row)}>
-            Edit
-          </Button>
-          <Button variant="danger" size="sm" onClick={() => handleDeleteSale(row.id)}>
-            Delete
-          </Button>
-        </div>
-      ),
-    },
-  ];
+  const handleToggleSaleExpand = async (sale) => {
+    if (expandedSaleId === sale.id) {
+      setExpandedSaleId(null);
+      setExpandedSaleItems([]);
+      return;
+    }
+
+    setLoadingItems(true);
+    setExpandedSaleId(sale.id);
+    try {
+      const fullSale = await electronAPI.getSale(sale.id);
+      setExpandedSaleItems(fullSale.items || []);
+    } catch (error) {
+      console.error('Error loading sale items:', error);
+      setExpandedSaleItems([]);
+    } finally {
+      setLoadingItems(false);
+    }
+  };
+
+  // Handle filter preset change
+  const handleFilterPresetChange = (preset) => {
+    setFilterPreset(preset);
+    const today = new Date();
+
+    switch (preset) {
+      case 'today':
+        const todayStr = today.toISOString().split('T')[0];
+        setFilterDateFrom(todayStr);
+        setFilterDateTo(todayStr);
+        break;
+      case 'week':
+        const weekStart = new Date(today);
+        weekStart.setDate(today.getDate() - today.getDay());
+        setFilterDateFrom(weekStart.toISOString().split('T')[0]);
+        setFilterDateTo(today.toISOString().split('T')[0]);
+        break;
+      case 'month':
+        const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+        setFilterDateFrom(monthStart.toISOString().split('T')[0]);
+        setFilterDateTo(today.toISOString().split('T')[0]);
+        break;
+      case 'last30':
+        const thirtyDaysAgo = new Date(today);
+        thirtyDaysAgo.setDate(today.getDate() - 30);
+        setFilterDateFrom(thirtyDaysAgo.toISOString().split('T')[0]);
+        setFilterDateTo(today.toISOString().split('T')[0]);
+        break;
+      case 'all':
+      default:
+        setFilterDateFrom('');
+        setFilterDateTo('');
+        break;
+    }
+  };
+
+  // Clear all filters
+  const clearFilters = () => {
+    setFilterPreset('all');
+    setFilterDateFrom('');
+    setFilterDateTo('');
+    setSortBy('date');
+    setSortOrder('desc');
+  };
+
+  // Get filtered and sorted sales
+  const getProcessedSales = () => {
+    let result = salesWithItemCount.length > 0 ? [...salesWithItemCount] : [...sales];
+
+    // Apply date filters
+    if (filterDateFrom) {
+      result = result.filter(sale => sale.sale_date >= filterDateFrom);
+    }
+    if (filterDateTo) {
+      result = result.filter(sale => sale.sale_date <= filterDateTo);
+    }
+
+    // Apply sorting
+    result.sort((a, b) => {
+      let comparison = 0;
+
+      switch (sortBy) {
+        case 'date':
+          comparison = new Date(a.sale_date) - new Date(b.sale_date);
+          break;
+        case 'amount':
+          comparison = parseFloat(a.total_amount) - parseFloat(b.total_amount);
+          break;
+        case 'items':
+          comparison = (a.item_count || 0) - (b.item_count || 0);
+          break;
+        default:
+          comparison = 0;
+      }
+
+      return sortOrder === 'asc' ? comparison : -comparison;
+    });
+
+    return result;
+  };
+
+  const processedSales = getProcessedSales();
 
   return (
     <div>
@@ -403,11 +509,10 @@ function Sales() {
                 setSearchQuery('');
                 setSearchResults([]);
               }}
-              className={`px-4 py-2 font-medium ${
-                searchMode === 'category'
-                  ? 'border-b-2 border-blue-500 text-blue-600'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
+              className={`px-4 py-2 font-medium ${searchMode === 'category'
+                ? 'border-b-2 border-blue-500 text-blue-600'
+                : 'text-gray-600 hover:text-gray-900'
+                }`}
             >
               Category Selection
             </button>
@@ -422,11 +527,10 @@ function Sales() {
                   searchInputRef.current.focus();
                 }
               }}
-              className={`px-4 py-2 font-medium ${
-                searchMode === 'search'
-                  ? 'border-b-2 border-blue-500 text-blue-600'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
+              className={`px-4 py-2 font-medium ${searchMode === 'search'
+                ? 'border-b-2 border-blue-500 text-blue-600'
+                : 'text-gray-600 hover:text-gray-900'
+                }`}
             >
               Direct Search (Ctrl+F)
             </button>
@@ -596,14 +700,340 @@ function Sales() {
         </div>
       )}
 
-      <div>
-        <h2 className="text-xl font-semibold mb-4">Recent Sales</h2>
+      {/* Enhanced Sales List */}
+      <div className="bg-gradient-to-br from-slate-50 to-blue-50 rounded-xl p-6 shadow-inner">
+        <div className="flex justify-between items-center mb-4">
+          <h2 className="text-2xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent flex items-center gap-2">
+            <span className="text-2xl">📊</span> Sales History
+          </h2>
+          <div className="text-sm text-gray-500 bg-white px-3 py-1 rounded-full shadow-sm">
+            {processedSales.length} of {sales.length} sales
+          </div>
+        </div>
+
+        {/* Filter & Sort Controls */}
+        <div className="bg-white rounded-xl p-4 mb-4 shadow-sm border border-gray-100">
+          <div className="flex flex-wrap gap-4 items-end">
+            {/* Date Filter Presets */}
+            <div className="flex-1 min-w-[200px]">
+              <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
+                Quick Filters
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { value: 'all', label: 'All Time', icon: '📅' },
+                  { value: 'today', label: 'Today', icon: '🌅' },
+                  { value: 'week', label: 'This Week', icon: '📆' },
+                  { value: 'month', label: 'This Month', icon: '🗓️' },
+                  { value: 'last30', label: 'Last 30 Days', icon: '📊' },
+                ].map((preset) => (
+                  <button
+                    key={preset.value}
+                    onClick={() => handleFilterPresetChange(preset.value)}
+                    className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-1.5 ${filterPreset === preset.value
+                      ? 'bg-gradient-to-r from-blue-500 to-purple-600 text-white shadow-md'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                      }`}
+                  >
+                    <span>{preset.icon}</span>
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Custom Date Range */}
+            <div className="flex gap-3 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
+                  From
+                </label>
+                <input
+                  type="date"
+                  value={filterDateFrom}
+                  onChange={(e) => {
+                    setFilterDateFrom(e.target.value);
+                    setFilterPreset('custom');
+                  }}
+                  className="px-3 py-1.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
+                  To
+                </label>
+                <input
+                  type="date"
+                  value={filterDateTo}
+                  onChange={(e) => {
+                    setFilterDateTo(e.target.value);
+                    setFilterPreset('custom');
+                  }}
+                  className="px-3 py-1.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Sorting Controls */}
+          <div className="flex flex-wrap gap-4 items-center mt-4 pt-4 border-t border-gray-100">
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                Sort by:
+              </label>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="px-3 py-1.5 border border-gray-200 rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+              >
+                <option value="date">📅 Date</option>
+                <option value="amount">💰 Amount</option>
+                <option value="items">📦 Number of Items</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                Order:
+              </label>
+              <button
+                onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
+                className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+              >
+                {sortOrder === 'desc' ? (
+                  <>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12" />
+                    </svg>
+                    Highest First
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4h13M3 8h9m-9 4h9m5-4v12m0 0l-4-4m4 4l4-4" />
+                    </svg>
+                    Lowest First
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Clear Filters */}
+            {(filterPreset !== 'all' || sortBy !== 'date' || sortOrder !== 'desc') && (
+              <button
+                onClick={clearFilters}
+                className="ml-auto px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                Clear Filters
+              </button>
+            )}
+          </div>
+
+          {/* Active Filter Summary */}
+          {filterPreset !== 'all' && (
+            <div className="mt-3 pt-3 border-t border-gray-100">
+              <div className="text-sm text-gray-600 flex items-center gap-2">
+                <span className="text-blue-500">🔍</span>
+                Showing sales from
+                <span className="font-semibold text-blue-600">{filterDateFrom || 'start'}</span>
+                to
+                <span className="font-semibold text-blue-600">{filterDateTo || 'now'}</span>
+                • Found <span className="font-bold text-green-600">{processedSales.length}</span> matching sales
+              </div>
+            </div>
+          )}
+        </div>
+
         {loading && !sales.length ? (
-          <div className="text-center py-8">
-            <div className="inline-block w-8 h-8 border-4 border-gray-200 border-t-blue-600 rounded-full animate-spin"></div>
+          <div className="text-center py-12">
+            <div className="inline-block w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
+            <p className="mt-3 text-gray-500">Loading sales...</p>
+          </div>
+        ) : processedSales.length === 0 ? (
+          <div className="text-center py-12 bg-white rounded-xl shadow-sm">
+            <div className="text-5xl mb-4">{sales.length === 0 ? '🛒' : '🔍'}</div>
+            <p className="text-gray-500 text-lg">
+              {sales.length === 0 ? 'No sales recorded yet' : 'No sales match your filters'}
+            </p>
+            <p className="text-gray-400 text-sm mt-1">
+              {sales.length === 0 ? 'Start a new sale to see it here!' : 'Try adjusting your filter criteria'}
+            </p>
+            {sales.length > 0 && (
+              <button
+                onClick={clearFilters}
+                className="mt-4 px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-sm font-medium transition-colors"
+              >
+                Clear Filters
+              </button>
+            )}
           </div>
         ) : (
-          <Table columns={salesColumns} data={sales} emptyMessage="No sales recorded yet" />
+          <div className="space-y-3">
+            {processedSales.map((sale) => (
+              <div
+                key={sale.id}
+                className={`bg-white rounded-xl shadow-sm hover:shadow-md transition-all duration-300 overflow-hidden border ${expandedSaleId === sale.id ? 'border-blue-300 ring-2 ring-blue-100' : 'border-gray-100'
+                  }`}
+              >
+                {/* Sale Header (clickable) */}
+                <div
+                  className="p-4 cursor-pointer hover:bg-gray-50 transition-colors"
+                  onClick={() => handleToggleSaleExpand(sale)}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-4">
+                      {/* Expand Icon */}
+                      <div className={`w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white transition-transform duration-300 ${expandedSaleId === sale.id ? 'rotate-180' : ''}`}>
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </div>
+
+                      {/* Date */}
+                      <div>
+                        <div className="font-semibold text-gray-800">
+                          {new Date(sale.sale_date).toLocaleDateString('en-US', {
+                            weekday: 'short',
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric'
+                          })}
+                        </div>
+                        <div className="text-xs text-gray-400">
+                          {new Date(sale.created_at).toLocaleTimeString('en-US', {
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-6">
+                      {/* Items Badge */}
+                      <div className="flex items-center gap-1.5 bg-blue-50 text-blue-700 px-3 py-1 rounded-full text-sm font-medium">
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+                        </svg>
+                        <span className="font-bold">{sale.item_count || '?'}</span>
+                        <span>items</span>
+                      </div>
+
+                      {/* Total Amount */}
+                      <div className="text-right">
+                        <div className="text-2xl font-bold bg-gradient-to-r from-green-600 to-emerald-600 bg-clip-text text-transparent">
+                          ${parseFloat(sale.total_amount).toFixed(2)}
+                        </div>
+                        <div className="text-xs text-gray-400">Total</div>
+                      </div>
+
+                      {/* Action Buttons */}
+                      <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          onClick={() => handleEditSale(sale)}
+                          className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                          title="Edit Sale"
+                        >
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                          </svg>
+                        </button>
+                        <button
+                          onClick={() => handleDeleteSale(sale.id)}
+                          className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          title="Delete Sale"
+                        >
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Expanded Items Section */}
+                {expandedSaleId === sale.id && (
+                  <div className="border-t border-gray-100 bg-gradient-to-b from-gray-50 to-white">
+                    <div className="p-4">
+                      <h4 className="text-sm font-semibold text-gray-600 uppercase tracking-wide mb-3 flex items-center gap-2">
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                        </svg>
+                        Items Sold
+                      </h4>
+
+                      {loadingItems ? (
+                        <div className="flex items-center justify-center py-6">
+                          <div className="inline-block w-6 h-6 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
+                          <span className="ml-2 text-gray-500">Loading items...</span>
+                        </div>
+                      ) : expandedSaleItems.length === 0 ? (
+                        <div className="text-center py-4 text-gray-400">
+                          No items found
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full">
+                            <thead>
+                              <tr className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                                <th className="pb-3 pl-3">Product</th>
+                                <th className="pb-3 text-center">Quantity</th>
+                                <th className="pb-3 text-right">Unit Price</th>
+                                <th className="pb-3 text-right pr-3">Subtotal</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                              {expandedSaleItems.map((item, index) => (
+                                <tr key={index} className="hover:bg-blue-50/30 transition-colors">
+                                  <td className="py-3 pl-3">
+                                    <div className="flex items-center gap-3">
+                                      <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-400 to-purple-500 flex items-center justify-center text-white text-sm font-bold">
+                                        {item.product_name?.charAt(0)?.toUpperCase() || '?'}
+                                      </div>
+                                      <div>
+                                        <div className="font-medium text-gray-800">{item.product_name}</div>
+                                        <div className="text-xs text-gray-400">{item.product_unit || 'unit'}</div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="py-3 text-center">
+                                    <span className="bg-gray-100 text-gray-700 px-3 py-1 rounded-full text-sm font-semibold">
+                                      {item.quantity}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 text-right text-gray-600">
+                                    ${parseFloat(item.unit_price).toFixed(2)}
+                                  </td>
+                                  <td className="py-3 text-right pr-3 font-semibold text-gray-800">
+                                    ${parseFloat(item.subtotal).toFixed(2)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr className="border-t-2 border-gray-200">
+                                <td colSpan="3" className="py-3 pl-3 text-right font-semibold text-gray-600">
+                                  Total ({expandedSaleItems.length} items):
+                                </td>
+                                <td className="py-3 text-right pr-3">
+                                  <span className="text-lg font-bold text-green-600">
+                                    ${parseFloat(sale.total_amount).toFixed(2)}
+                                  </span>
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         )}
       </div>
 
